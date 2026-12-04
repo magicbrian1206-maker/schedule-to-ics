@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
 <meta http-equiv="Pragma" content="no-cache" />
 <meta http-equiv="Expires" content="0" />
-<title>排班工具箱 v2026.10.24.2030</title>
+<title>排班工具箱 v2026.12.04.1830</title>
 <meta name="description" content="排班 Excel ↔ 行事曆/個人班表產生器，純前端，資料不離開瀏覽器。" />
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
 <meta http-equiv="Pragma" content="no-cache" />
@@ -82,7 +82,7 @@
 </style>
 <script>
 /* ===== 版本自動更新偵測(一勞永逸,解決 Safari 死咬舊快取) ===== */
-window.__APP_VERSION__='2026.10.24.2030';
+window.__APP_VERSION__='2026.12.04.1830';
 (function(){
   // 用 sessionStorage 避免無限重載:每個分頁只自動清一次
   try{
@@ -112,7 +112,7 @@ window.__APP_VERSION__='2026.10.24.2030';
 <section id="t1" class="tabpanel">
 <header>
   <div>
-    <h1>📊 班表整合系統 <span style="font-size:12px;color:#888;font-weight:normal">v2026.10.24.2030</span></h1>
+    <h1>📊 班表整合系統 <span style="font-size:12px;color:#888;font-weight:normal">v2026.12.04.1830</span></h1>
     <div class="sub" id="fileinfo">拖入多份 ASC 班表 → 預覽休假 + 產出整合版 Excel</div>
   </div>
   <div style="display:flex;gap:8px">
@@ -146,7 +146,7 @@ window.__APP_VERSION__='2026.10.24.2030';
 <section id="t2" class="tabpanel show">
 <header>
   <div>
-    <h1>📝 個人班表產生器 <span style="font-size:12px;color:#888;font-weight:normal">v2026.10.24.2030</span></h1>
+    <h1>📝 個人班表產生器 <span style="font-size:12px;color:#888;font-weight:normal">v2026.12.04.1830</span></h1>
     <div class="sub" id="t2info">選人 → 點每天的狀態 → 產出單人 Excel</div>
   </div>
   <div style="display:flex;gap:8px">
@@ -579,6 +579,30 @@ $('dl').addEventListener('click', async ()=>{
       }
     }
 
+    // I 欄(Week)依「日期多數決」校正：底檔骨架的 I 欄是範本原值，少數人(如 Kristin)整體位移
+    // → 不校正的話整合檔仍是錯的 WK，檔名週次也會被拉成 W1-W13（與 Tab1 canonicalizeWeeks 同邏輯）
+    {
+      const colWk=9, tally={}, canon={};
+      const rowsWD=[];
+      ws.eachRow({includeEmpty:false},(row,rNum)=>{
+        if(rNum<4) return;
+        const w=parseWeekNum(row.getCell(colWk).value);
+        const dv=row.getCell(colDate).value;
+        let dt=null;
+        if(dv instanceof Date) dt=dv;
+        else if(typeof dv==='number') dt=new Date(Math.round((dv-25569)*86400*1000));
+        else if(dv && dv.result instanceof Date) dt=dv.result;
+        if(w==null||!dt) return;
+        const d=ymdDash(dt);
+        (tally[d]||(tally[d]={}))[w]=(tally[d][w]||0)+1;
+        rowsWD.push([row,d,w]);
+      });
+      for(const d in tally){ const c=tally[d]; canon[d]=+Object.keys(c).reduce((a,b)=>c[b]>c[a]?b:a); }
+      let fixedWk=0;
+      rowsWD.forEach(([row,d,w])=>{ if(canon[d]!==w){ row.getCell(colWk).value='WK'+canon[d]; fixedWk++; } });
+      if(fixedWk) console.log(`[Tab2] 校正 ${fixedWk} 列的 Week 欄（依日期多數決）`);
+    }
+
     // 依 D 欄(EEID)數字由小到大排序資料區（row 4 起）
     // 抽出數字部分排序，避免 "EE229698" 這種字串造成怪順序
     const sortStart = 4;
@@ -717,10 +741,8 @@ $('dl').addEventListener('click', async ()=>{
     const wkR = wkN.length ? (wkN.length===1 ? `W${wkN[0]}` : `W${wkN[0]}-W${wkN[wkN.length-1]}`) : '';
     let fyL = 'FY';
     if(fnYear){
-      // 由底檔第一筆有資料列的月份決定財年（Apple FY：10月起算下一年）
-      const mNum = (firstDataMonth!=null) ? firstDataMonth : 1;
-      const fyNum = (mNum >= 10) ? (fnYear + 1) : fnYear;
-      fyL = 'FY' + String(fyNum).slice(-2);
+      // G 欄(Year)本身就是財年(FY27Q1 範本 9~12 月 G=2027)，直接用，不可再 +1（舊版 Q1 會變 FY28）
+      fyL = 'FY' + String(fnYear).slice(-2);
     }
     a.download = `${fyL}${fnQuarter||''} ${wkR} ASC Scheduling Dragon Team.xlsx`;
     a.click();
@@ -1290,6 +1312,9 @@ $('t2Export').addEventListener('click', async ()=>{
     const colYear = 7;          // G 欄 = Year
     const colQuarter = 8;       // H 欄 = Quarter
     let fyYear=null, fyQuarter=null;
+    // 日期 → 校正後週次(canonicalizeWeeks 結果)：I 欄要寫回校正值，否則範本 Week 欄位移者(如 Kristin)匯出仍是錯的 WK
+    const canonWeek = {};
+    tpl.rows.forEach(r=>{ if(r.week!=null) canonWeek[ymdDash(r.date)] = r.week; });
     ws.eachRow({includeEmpty:false}, (row, rNum)=>{
       if(rNum < 4) return; // header
       const nameVal = row.getCell(colName).value;
@@ -1309,6 +1334,8 @@ $('t2Export').addEventListener('click', async ()=>{
       if(!st) return;
 
       if(firstRow === null) firstRow = rNum;
+      const cw = canonWeek[ymdDash(date)];
+      if(cw!=null) row.getCell(colWeek).value = 'WK'+cw;   // I 欄寫回校正後週次(與網頁一致)
       const wk = row.getCell(colWeek).value;
       if(wk) weekSet.add(String(wk).trim());
       if(fyYear===null){ const yv=row.getCell(colYear).value; if(yv) fyYear=parseInt(String(yv).replace(/\D/g,''),10); }
