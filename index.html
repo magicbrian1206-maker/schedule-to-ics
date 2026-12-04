@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
 <meta http-equiv="Pragma" content="no-cache" />
 <meta http-equiv="Expires" content="0" />
-<title>排班工具箱 v2026.12.04.1830</title>
+<title>排班工具箱 v2026.12.04.2100</title>
 <meta name="description" content="排班 Excel ↔ 行事曆/個人班表產生器，純前端，資料不離開瀏覽器。" />
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
 <meta http-equiv="Pragma" content="no-cache" />
@@ -82,7 +82,7 @@
 </style>
 <script>
 /* ===== 版本自動更新偵測(一勞永逸,解決 Safari 死咬舊快取) ===== */
-window.__APP_VERSION__='2026.12.04.1830';
+window.__APP_VERSION__='2026.12.04.2100';
 (function(){
   // 用 sessionStorage 避免無限重載:每個分頁只自動清一次
   try{
@@ -112,7 +112,7 @@ window.__APP_VERSION__='2026.12.04.1830';
 <section id="t1" class="tabpanel">
 <header>
   <div>
-    <h1>📊 班表整合系統 <span style="font-size:12px;color:#888;font-weight:normal">v2026.12.04.1830</span></h1>
+    <h1>📊 班表整合系統 <span style="font-size:12px;color:#888;font-weight:normal">v2026.12.04.2100</span></h1>
     <div class="sub" id="fileinfo">拖入多份 ASC 班表 → 預覽休假 + 產出整合版 Excel</div>
   </div>
   <div style="display:flex;gap:8px">
@@ -146,7 +146,7 @@ window.__APP_VERSION__='2026.12.04.1830';
 <section id="t2" class="tabpanel show">
 <header>
   <div>
-    <h1>📝 個人班表產生器 <span style="font-size:12px;color:#888;font-weight:normal">v2026.12.04.1830</span></h1>
+    <h1>📝 個人班表產生器 <span style="font-size:12px;color:#888;font-weight:normal">v2026.12.04.2100</span></h1>
     <div class="sub" id="t2info">選人 → 點每天的狀態 → 產出單人 Excel</div>
   </div>
   <div style="display:flex;gap:8px">
@@ -174,6 +174,7 @@ window.__APP_VERSION__='2026.12.04.1830';
         <div style="flex:1"></div>
         <span class="sub" id="t2TplInfo"></span>
       </div>
+      <div id="t2DateWarn"></div>
       <div class="weekbar" id="t2WeekBar"></div>
       <div class="cal" id="t2Cal"></div>
       <div class="legend">
@@ -279,7 +280,9 @@ async function parseFile(file){
       ev.push({name:String(name).trim(),date,status:stT});
     }
     if(ev.length+work.length > best.events.length+best.workRows.length){
-      best={events:ev,workRows:work,sheet:sn,col};
+      // 日期欄位檢查：投票含隱藏列(全員骨架)，提醒只列可見的人（只檢查、不改原檔）
+      const dateIssues = majorityFixDateCols(aoaDateRecs(aoa, col, i=>{const m=hiddenRows[startRow+i]; return !!(m&&m.hidden);}), false);
+      best={events:ev,workRows:work,sheet:sn,col,dateIssues};
     }
   }
   return {...best, buffer:buf, fileName:file.name};
@@ -305,7 +308,8 @@ async function readFiles(fileList){
       loadedFiles.push({
         name:f.name, size:f.size, buffer:parsed.buffer, sheet:parsed.sheet,
         col:parsed.col, eventsCount:parsed.events.length,
-        rawEvents:parsed.events, rawWorkRows:parsed.workRows
+        rawEvents:parsed.events, rawWorkRows:parsed.workRows,
+        dateIssues:parsed.dateIssues||[]
       });
     }
     // 重新計算所有事件
@@ -377,6 +381,10 @@ function buildWarnings(){
       <div style="margin-top:4px">${missing.map(n=>`<span style="background:#0f1216;border:1px solid #5a4520;border-radius:999px;padding:2px 10px;margin-right:4px;display:inline-block">${n}</span>`).join('')}</div>
     </div>`);
   }
+  // ③ 日期欄位(Year/Quarter/Week/Weekday)跟同一天多數人不同 → 提醒(產出時會自動修正)
+  const dateList=[];
+  loadedFiles.forEach(f=>(f.dateIssues||[]).forEach(x=>dateList.push({...x,file:f.name})));
+  if(dateList.length) warns.push(dateIssuesHtml(dateList));
   // 全員到齊且無重複 → 給正向確認
   if(!warns.length && loadedFiles.length){
     warns.push(`<div style="color:#30d158;font-size:12.5px;margin-top:8px">✅ 團隊 ${ALLOWED_FIRST.size} 人全到齊，無重複檔案</div>`);
@@ -579,29 +587,9 @@ $('dl').addEventListener('click', async ()=>{
       }
     }
 
-    // I 欄(Week)依「日期多數決」校正：底檔骨架的 I 欄是範本原值，少數人(如 Kristin)整體位移
-    // → 不校正的話整合檔仍是錯的 WK，檔名週次也會被拉成 W1-W13（與 Tab1 canonicalizeWeeks 同邏輯）
-    {
-      const colWk=9, tally={}, canon={};
-      const rowsWD=[];
-      ws.eachRow({includeEmpty:false},(row,rNum)=>{
-        if(rNum<4) return;
-        const w=parseWeekNum(row.getCell(colWk).value);
-        const dv=row.getCell(colDate).value;
-        let dt=null;
-        if(dv instanceof Date) dt=dv;
-        else if(typeof dv==='number') dt=new Date(Math.round((dv-25569)*86400*1000));
-        else if(dv && dv.result instanceof Date) dt=dv.result;
-        if(w==null||!dt) return;
-        const d=ymdDash(dt);
-        (tally[d]||(tally[d]={}))[w]=(tally[d][w]||0)+1;
-        rowsWD.push([row,d,w]);
-      });
-      for(const d in tally){ const c=tally[d]; canon[d]=+Object.keys(c).reduce((a,b)=>c[b]>c[a]?b:a); }
-      let fixedWk=0;
-      rowsWD.forEach(([row,d,w])=>{ if(canon[d]!==w){ row.getCell(colWk).value='WK'+canon[d]; fixedWk++; } });
-      if(fixedWk) console.log(`[Tab2] 校正 ${fixedWk} 列的 Week 欄（依日期多數決）`);
-    }
+    // G/H/I/K 欄(Year/Quarter/Week/Weekday)依「同一天多數決」校正：底檔骨架是範本原值，少數人可能位移
+    // （例 Kristin 的 Week 欄）→ 不校正的話整合檔仍是錯的值、檔名週次也會被拉成 W1-W13（共用 majorityFixDateCols）
+    majorityFixDateCols(wsDateRecs(ws, colDate, colName), true);
 
     // 依 D 欄(EEID)數字由小到大排序資料區（row 4 起）
     // 抽出數字部分排序，避免 "EE229698" 這種字串造成怪順序
@@ -885,6 +873,71 @@ function canonicalizeWeeks(rows){
   if(fixed) console.log(`[canonicalizeWeeks] 校正 ${fixed} 列的 Week 欄（依日期多數決）`);
   return rows;
 }
+// 🔑 由「日期」決定的欄位：同一天由全體投票，少數服從多數（不寫死人名，任何人出錯都適用）
+// recs:[{d:'YYYY-MM-DD', name, hidden, get(c), set(c,v)}]；apply=true 才寫回
+// 回傳有問題的欄位 [{col,label,rows,names}]（rows/names 只算可見列，給畫面提醒用）
+const DATE_COLS=[[7,'Year'],[8,'Quarter'],[9,'Week'],[11,'Weekday']];
+function majorityFixDateCols(recs, apply){
+  const out=[];
+  DATE_COLS.forEach(([c,label])=>{
+    const norm = c===9 ? (v=>parseWeekNum(v)) : (v=>{const s=v==null?'':String(v).trim(); return s===''?null:s;});
+    const tally={}, raw={};
+    recs.forEach(r=>{
+      const k=norm(r.get(c)); if(k==null) return;
+      const t=tally[r.d]||(tally[r.d]={}); t[k]=(t[k]||0)+1;
+      const s=raw[r.d]||(raw[r.d]={}); if(!(k in s)) s[k]=r.get(c);
+    });
+    const canon={};
+    for(const d in tally){ const t=tally[d]; canon[d]=Object.keys(t).reduce((a,b)=>t[b]>t[a]?b:a); }
+    let rows=0; const names=new Set();
+    recs.forEach(r=>{
+      const w=canon[r.d]; if(w==null) return;
+      const k=norm(r.get(c));
+      if(k!=null && String(k)===w) return;
+      if(!r.hidden){ rows++; names.add(r.name); }
+      if(apply) r.set(c, raw[r.d][w]);
+    });
+    if(rows) out.push({col:c,label,rows,names:[...names].sort()});
+  });
+  return out;
+}
+// ExcelJS 工作表 → recs（產出 Excel 用，可寫回；公式格不覆寫）
+function wsDateRecs(ws, colDate, colName){
+  const recs=[];
+  ws.eachRow({includeEmpty:false},(row,rNum)=>{
+    if(rNum<4) return;
+    const dv=row.getCell(colDate).value;
+    let dt=null;
+    if(dv instanceof Date) dt=dv;
+    else if(typeof dv==='number') dt=new Date(Math.round((dv-25569)*86400*1000));
+    else if(dv && dv.result instanceof Date) dt=dv.result;
+    if(!dt) return;
+    recs.push({d:ymdDash(dt), name:String(row.getCell(colName).value||'').trim(), hidden:false,
+      get:c=>{ const v=row.getCell(c).value; return (v && typeof v==='object' && 'result' in v) ? v.result : v; },
+      set:(c,v)=>{ const cur=row.getCell(c).value; if(cur && typeof cur==='object' && 'formula' in cur) return; row.getCell(c).value=v; }});
+  });
+  return recs;
+}
+// SheetJS aoa → recs（讀檔時只做檢查、不寫回）；isHidden(i) 給整合系統排除隱藏列
+function aoaDateRecs(aoa, col, isHidden){
+  const recs=[];
+  for(let i=col.headerRow+1;i<aoa.length;i++){
+    const r=aoa[i]||[];
+    const dt=excelDate(r[col.date]);
+    if(!dt || !r[col.name]) continue;
+    recs.push({d:ymdDash(dt), name:String(r[col.name]).trim(), hidden:isHidden?isHidden(i):false, get:c=>r[c-1], set(){}});
+  }
+  return recs;
+}
+// 提醒框 HTML（兩個分頁共用）
+function dateIssuesHtml(list){
+  if(!list || !list.length) return '';
+  return `<div style="background:#3a2a10;border:1px solid #ff9f0a;border-radius:8px;padding:10px 12px;margin:8px 0;font-size:12.5px;line-height:1.7">
+    <b style="color:#ffb340">⚠️ 範本有人的資料跟同一天大多數人不同，已自動修正成多數人的值（產出 Excel 也會一併修正）</b>
+    <div style="color:#cfd3d8">建議通知 ASC 修正來源母表。</div>
+    ${list.map(x=>`<div style="margin-top:4px">· ${x.file?`<code style="background:#0f1216;padding:1px 5px;border-radius:4px">${x.file}</code> `:''}<b>${x.label}</b> 欄 ${x.rows} 列：${x.names.join('、')}</div>`).join('')}
+  </div>`;
+}
 // 依目前 tpl.selectedWeeks 重算日期範圍與有效日期集合
 function recomputeRange(){
   if(!tpl) return;
@@ -963,6 +1016,7 @@ async function loadTemplate(file){
         status:r[pickCol.status]||'',
         o:r[14], q:r[16], rh:r[17], t:r[19], l:r[11]});
     }
+    const dateIssues = majorityFixDateCols(aoaDateRecs(pickAoa, pickCol), false);   // 只檢查給畫面提醒
     canonicalizeWeeks(rows);   // ← 先校正 Week 欄，再統計週次（離群者不得污染範圍）
     const people=[...new Set(rows.map(r=>r.name))].sort();
     const months=[...new Set(rows.map(r=>`${r.date.getFullYear()}-${pad(r.date.getMonth()+1)}`))].sort();
@@ -980,7 +1034,7 @@ async function loadTemplate(file){
       col:pickCol, fileName:file.name, savedAt:Date.now()
     }));
     tpl={buffer:buf, sheet:pickSheet, headerRow:pickCol.headerRow, col:pickCol,
-         rows, people, months, weeks, selectedWeeks, stores, fileName:file.name};
+         rows, people, months, weeks, selectedWeeks, stores, fileName:file.name, dateIssues};
     recomputeRange();
     enterEditor();
   }catch(err){
@@ -1017,6 +1071,7 @@ async function loadTemplateFromStorage(){
         week:parseWeekNum(r[col.week!=null?col.week:8]),
         status:r[col.status]||'',o:r[14],q:r[16],rh:r[17],t:r[19],l:r[11],remark:r[22]||''});
     }
+    const dateIssues = majorityFixDateCols(aoaDateRecs(aoa, col), false);   // 同上：兩條載入路徑都要檢查
     canonicalizeWeeks(rows);   // ← 同上：LocalStorage 路徑也要校正（兩條獨立路徑）
     const people=[...new Set(rows.map(r=>r.name))].sort();
     const months=[...new Set(rows.map(r=>`${r.date.getFullYear()}-${pad(r.date.getMonth()+1)}`))].sort();
@@ -1024,7 +1079,7 @@ async function loadTemplateFromStorage(){
     const fnWeeks=parseFilenameWeeks(meta.fileName);
     const selectedWeeks=new Set((fnWeeks&&fnWeeks.filter(w=>weeks.includes(w)).length?fnWeeks.filter(w=>weeks.includes(w)):weeks));
     const stores=extractStores(wb);
-    tpl={buffer:buf,sheet:meta.sheet,headerRow:col.headerRow,col,rows,people,months,weeks,selectedWeeks,stores,fileName:meta.fileName};
+    tpl={buffer:buf,sheet:meta.sheet,headerRow:col.headerRow,col,rows,people,months,weeks,selectedWeeks,stores,fileName:meta.fileName,dateIssues};
     recomputeRange();
     return true;
   }catch(e){console.error(e);localStorage.removeItem(TPL_KEY);return false}
@@ -1048,6 +1103,7 @@ function enterEditor(){
     return `<option value="${p}">${first}（${p}）</option>`;
   }).join('');
   $('t2Range').textContent=`📅 ${rangeLabel()}`;
+  $('t2DateWarn').innerHTML=dateIssuesHtml(tpl.dateIssues);
   renderWeekBar();
   // 填店號 bulk 選單
   $('t2BulkStore').innerHTML='<option value="">一鍵套用全月店號</option>'+
@@ -1312,9 +1368,8 @@ $('t2Export').addEventListener('click', async ()=>{
     const colYear = 7;          // G 欄 = Year
     const colQuarter = 8;       // H 欄 = Quarter
     let fyYear=null, fyQuarter=null;
-    // 日期 → 校正後週次(canonicalizeWeeks 結果)：I 欄要寫回校正值，否則範本 Week 欄位移者(如 Kristin)匯出仍是錯的 WK
-    const canonWeek = {};
-    tpl.rows.forEach(r=>{ if(r.week!=null) canonWeek[ymdDash(r.date)] = r.week; });
+    // G/H/I/K 欄(Year/Quarter/Week/Weekday)依「同一天多數決」寫回，與網頁一致（共用 majorityFixDateCols）
+    majorityFixDateCols(wsDateRecs(ws, colDate, colName), true);
     ws.eachRow({includeEmpty:false}, (row, rNum)=>{
       if(rNum < 4) return; // header
       const nameVal = row.getCell(colName).value;
@@ -1334,8 +1389,6 @@ $('t2Export').addEventListener('click', async ()=>{
       if(!st) return;
 
       if(firstRow === null) firstRow = rNum;
-      const cw = canonWeek[ymdDash(date)];
-      if(cw!=null) row.getCell(colWeek).value = 'WK'+cw;   // I 欄寫回校正後週次(與網頁一致)
       const wk = row.getCell(colWeek).value;
       if(wk) weekSet.add(String(wk).trim());
       if(fyYear===null){ const yv=row.getCell(colYear).value; if(yv) fyYear=parseInt(String(yv).replace(/\D/g,''),10); }
